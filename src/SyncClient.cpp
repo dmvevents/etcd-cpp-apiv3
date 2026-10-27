@@ -278,13 +278,24 @@ static std::shared_ptr<grpc::Channel> create_grpc_channel(
     const grpc::ChannelArguments& grpc_args) {
   const std::string addresses =
       etcd::detail::strip_and_resolve_addresses(address);
-  // Check environment variable to disable strict URI validation
-  const char* disable_validation = std::getenv("ETCD_CPP_API_DISABLE_URI_VALIDATION");
-  if (disable_validation != nullptr && std::string(disable_validation) == "1") {
-    std::string final_address = addresses.empty() ? address : addresses;
-    return grpc::CreateCustomChannel(final_address, creds, grpc_args);
+  // ETCD_CPP_API_DISABLE_URI_VALIDATION=1: when the local DNS lookup returns
+  // nothing (e.g. a Kubernetes Service whose record is not visible yet), hand
+  // the first endpoint to gRPC's own dns resolver, which retries, instead of
+  // returning a lame channel. The scheme is stripped as in
+  // strip_and_resolve_addresses(), since gRPC has no "http" resolver.
+  const char* bypass = std::getenv("ETCD_CPP_API_DISABLE_URI_VALIDATION");
+  if (addresses.empty() && bypass != nullptr && std::string(bypass) == "1") {
+    std::vector<std::string> endpoints;
+    string_split(endpoints, address, ",;");
+    if (!endpoints.empty()) {
+      std::string target = endpoints.front();
+      std::string::size_type idx = target.find("://");
+      if (idx != std::string::npos) {
+        target = target.substr(idx + 3);
+      }
+      return grpc::CreateCustomChannel("dns:///" + target, creds, grpc_args);
+    }
   }
-  // Continue with normal validation
 #ifndef NDEBUG
   std::cerr << "[debug] resolved addresses: " << addresses << std::endl;
 #endif
